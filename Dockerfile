@@ -1,6 +1,6 @@
-# Pinned by digest, not :latest: this is v0.22.5 (manifest list, amd64 + arm64).
+# Pinned by digest, not :latest: this is v0.22.6 (manifest list, amd64 + arm64).
 # Bump deliberately, after a test build.
-FROM nousresearch/hermes-agent@sha256:9c5561579f3ffdf333401797094ac3a743738d6c25d40f4331c7bf77b694238d
+FROM nousresearch/hermes-agent@sha256:d27689bc6e8581ec884a7227c9101fdaebf6c853cff8859020dac14f21452b4d
 
 USER root
 
@@ -17,14 +17,7 @@ RUN npm install -g --prefix /usr/local @anthropic-ai/claude-code ntn @upstash/cl
 
 # Photon sidecar: upstream's _MIRROR_FILES omits modules that index.mjs imports,
 # so the copy mirrored onto the data volume crashes with ERR_MODULE_NOT_FOUND.
-# Still missing send-format.mjs and stream-staleness.mjs at v0.22.5 and upstream
-# main (checked 2026-11-03). Fails the build if it can't hold; no-ops once fixed.
+# Still missing send-format.mjs and stream-staleness.mjs at v0.22.6 (checked
+# 2026-11-03). Fails the build if it can't hold; no-ops once fixed.
 COPY docker/photon-mirror-patch.py /opt/hermes/docker/
 RUN /opt/hermes/.venv/bin/python /opt/hermes/docker/photon-mirror-patch.py
-
-# Login shells: /etc/profile resets PATH to the Debian default, dropping the exec
-# shim and the venv. Restore them.
-RUN printf '%s\n' \
-        '# hermes-agent: restore image PATH in login shells (profile resets it)' \
-        'export PATH="/opt/hermes/bin:/opt/hermes/.venv/bin:/opt/data/.local/bin:$PATH"' \
-        > /etc/profile.d/99-hermes-path.sh
