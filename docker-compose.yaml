@@ -30,18 +30,15 @@ services:
       - HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=${HERMES_DASHBOARD_BASIC_AUTH_PASSWORD}
       - HERMES_DASHBOARD_BASIC_AUTH_SECRET=${HERMES_DASHBOARD_BASIC_AUTH_SECRET}
       - API_SERVER_ENABLED=true
-      - MEM0_API_KEY=${MEM0_API_KEY}
       - API_SERVER_HOST=0.0.0.0
       # Bearer key clients must present to the gateway API server
       # (/v1/chat/completions on :8642). Set API_SERVER_KEY in .env.
       - API_SERVER_KEY=${API_SERVER_KEY}
       - SEARXNG_URL=${SEARXNG_URL}
-      - HINDSIGHT_API_KEY=${HINDSIGHT_API_KEY}
       - METAMCP_API_KEY=${METAMCP_API_KEY}
       # Camofox anti-detection browser companion (its own Coolify app). Set in Coolify.
       - CAMOFOX_URL=${CAMOFOX_URL}
       - DISCORD_BOT_TOKEN=${DISCORD_TOKEN}
-      - HONCHO_API_KEY=${HONCHO_API_KEY}
       - GATEWAY_SECRET=${GATEWAY_SECRET}
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
       - TAVILY_API_KEY=${TAVILY_API_KEY}
@@ -60,26 +57,6 @@ services:
       - HERMES_SPOTIFY_CLIENT_SECRET=${SPOTIFY_CLIENT_SECRET}
       - HERMES_SPOTIFY_REDIRECT_URI=${SPOTIFY_REDIRECT_URI}
       - CLAUDE_CODE_OAUTH_TOKEN=${CLAUDE_CODE_OAUTH_TOKEN}
-      # Cognee — graph memory for the `dinefile` profile only, in CLOUD mode.
-      # These vars are container-wide (both gateways see them), but only the
-      # profile whose config.yaml says `memory.provider: cognee` ever builds the
-      # provider, so the default profile (openviking) is unaffected.
-      #
-      # A set COGNEE_BASE_URL is what selects remote/cloud mode (config.py
-      # load_config): with it, the plugin talks REST to the tenant and never
-      # imports the cognee package — which is why the image installs the plugin
-      # with --no-deps. Leaving it unset would fall back to local mode and try to
-      # spawn a server from a package that is not installed, so if these are ever
-      # cleared, clear `memory.provider` in the dinefile profile too.
-      # Both values are set in Coolify and reach the container via env_file: .env.
-      - COGNEE_BASE_URL=${COGNEE_BASE_URL}
-      - COGNEE_API_KEY=${COGNEE_API_KEY}
-      # Keep the graph for the business agent in its own dataset rather than the
-      # plugin default, so a future second cognee profile cannot silently merge
-      # into it. Per-profile overrides for this and the recall knobs go in
-      # /opt/data/profiles/dinefile/cognee.json, which load_config applies AFTER
-      # the environment — no rebuild or restart of the other profile needed.
-      - COGNEE_PLUGIN_DATASET=${COGNEE_PLUGIN_DATASET:-dinefile}
       # Obsidian vault + wiki paths for the agent. Values are set in Coolify; referenced here so they reach the
       # hermes *runtime* container — Coolify otherwise only passes them as unused
       # build args. Default to the on-volume Sync paths if unset in Coolify.
@@ -103,3 +80,38 @@ services:
         limits:
           memory: 4G
           cpus: "2.0"
+
+  # MCP bridge to the gateway, for MetaMCP. No published ports or domain: MetaMCP
+  # reaches it at http://hermes-mcp:8765/mcp over the coolify network. Add it to
+  # its own MetaMCP namespace, never the `hermes` one, or Hermes can call itself.
+  hermes-mcp:
+    build: ./docker/hermes-mcp
+    restart: unless-stopped
+    depends_on:
+      hermes:
+        condition: service_healthy
+    networks:
+      - default
+      - coolify
+    environment:
+      - HERMES_API_URL=http://hermes:8642
+      - HERMES_API_KEY=${API_SERVER_KEY}
+      # The only credential in use. Anyone holding it can drive Hermes, terminal
+      # included. Set it in Coolify as runtime-only.
+      - MCP_BEARER_TOKEN=${MCP_BEARER_TOKEN}
+      # Required at startup even though only the bearer path is used. The issuer
+      # must be an https URL; nothing ever resolves this one.
+      - OAUTH_CLIENT_ID=${HERMES_MCP_OAUTH_CLIENT_ID}
+      - OAUTH_CLIENT_SECRET=${HERMES_MCP_OAUTH_CLIENT_SECRET}
+      - OAUTH_ISSUER_URL=https://hermes-mcp.invalid
+      - BIND_HOST=0.0.0.0
+      - MCP_ALLOWED_HOSTS=hermes-mcp,hermes-mcp:8765
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.5"
+
+networks:
+  coolify:
+    external: true

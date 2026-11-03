@@ -49,23 +49,19 @@ Two domains front the app via the Coolify reverse proxy:
 
 ## What this image adds on top of upstream
 
-Everything here is in the `Dockerfile`, layered onto `nousresearch/hermes-agent:latest`.
+Everything here is in the `Dockerfile`, layered onto a digest-pinned `nousresearch/hermes-agent`.
 
 | Addition | Why | Notes |
 |----------|-----|-------|
-| `syncthing` (apt) | Syncthing CLI available inside the image | The actual sync runs in the sidecar container; this is the binary |
-| `@anthropic-ai/claude-code` (npm, global) | Lets the agent shell out to Claude Code | |
-| `byterover-cli` (npm, global) | `brv` — portable memory/context CLI | Configured at deploy time (see below) |
+| `uv` | The base keeps its own uv off `PATH` | Copied from `ghcr.io/astral-sh/uv` |
+| `@anthropic-ai/claude-code` (npm, global) | Lets the agent shell out to Claude Code | Postinstall run explicitly, since npm 12 skips install scripts |
+| `ntn` (npm, global) | Notion CLI used by the skills | |
 | `@upstash/cli` (npm, global) | `upstash` — manage Upstash Redis/QStash/Vector resources | Auth via `UPSTASH_EMAIL` + `UPSTASH_API_KEY` env (or `upstash auth login`) |
 | `vercel` (npm, global) | `vercel` / `vc` — deploy and inspect Vercel projects | Auth via `VERCEL_TOKEN` env |
 | `@posthog/cli` (npm, global) | `posthog-cli` — PostHog projects, sourcemaps, queries | npm wrapper downloads the Rust binary at install time |
 | `supabase` (npm, global) | `supabase` — link projects, push migrations, deploy functions, gen types | Remote commands need no Docker. Only `supabase start` (local stack) needs Docker, which this container does not have |
-| `hindsight-client==0.6.1` (uv pip) | Client for the self-hosted Hindsight memory server | A selectable memory provider |
-| `faster-whisper==1.2.1` (uv pip) | Local, free speech-to-text for Discord voice | Pinned to the exact version Hermes' lazy-deps expects |
-| `mnemosyne-memory[embeddings]==3.0.0` + `sqlite-vec==0.1.9` (uv pip) | Local-first SQLite memory provider with semantic vector search | Bundled as a first-class provider (see Memory) |
-| **openai SDK null-guard** (build-time patch, [#17](https://github.com/aaka3207/hermes/pull/17)) | Stops every Codex call from crashing on a null `response.output` | Patches the installed `openai` SDK. **Temporary** — remove when fixed upstream (see Operational notes) |
-| **Mnemosyne host-LLM lazy-register** (build-time patch, [#18](https://github.com/aaka3207/hermes/pull/18)) | Makes Mnemosyne actually route memory ops through Codex instead of falling back to lossy non-LLM summaries | Patches the installed `mnemosyne` package. **Temporary** — remove when fixed upstream (see Operational notes) |
-| **Codex transport tool-less fix** (build-time patch) | Stops the transport sending an empty `tools` field, which the Codex backend answers with a null `response.output` | Patches `/opt/hermes/agent/transports/codex.py` (the root-cause companion to the null-guard). **Temporary** — remove when fixed upstream (see Operational notes) |
+| `faster-whisper==1.2.1` (uv pip) | Local speech-to-text for Discord voice | Pinned to the exact version Hermes' lazy-deps expects |
+| Photon mirror patch | Stops the Photon sidecar crashing on missing modules | See Build-time patches |
 
 ### Why packages are baked into the image, not installed at runtime
 
@@ -84,11 +80,6 @@ auth) lives on the `~/.hermes` volume instead.
   around PR #6–#9.)
 - **The venv has no `pip`.** uv-created venvs don't ship a `pip` binary. Use
   `uv pip install --python /opt/hermes/.venv/bin/python …`.
-- **Mnemosyne is symlinked into the image's bundled plugin dir**, not the volume. The upstream
-  Mnemosyne installer symlinks `$HERMES_HOME/plugins/mnemosyne` (the volume) → site-packages (the
-  image) at a python-version-specific path, which dangles if the base image bumps Python. We link
-  *inside* the image (`/opt/hermes/plugins/memory/mnemosyne`), resolving the source dynamically via
-  `importlib.find_spec`, so it's stable across redeploys.
 
 ---
 
@@ -240,6 +231,17 @@ keystrokes are dropped.
 
 ---
 
+## MCP bridge (`hermes-mcp`)
+
+The `hermes-mcp` compose service runs [mlennie/hermes-mcp](https://github.com/mlennie/hermes-mcp), which lets MCP clients ask the running agent to do things through the gateway API. Its tools are `hermes_ask`, `hermes_check`, `hermes_cancel` and `hermes_reset`. Use `async_mode` on `hermes_ask` for long tasks; jobs are held in memory and lost on restart.
+
+- **Access:** it has no published port or domain. MetaMCP reaches it at `http://hermes-mcp:8765/mcp` with `MCP_BEARER_TOKEN`.
+- **MetaMCP namespace:** give it its own namespace and endpoint. Hermes connects through the `hermes` namespace, so adding it there would let Hermes call itself.
+- **Risk:** the bearer token and that MetaMCP endpoint's key each give near-full control of Hermes, including its terminal. Treat them like production credentials.
+- **Coolify:** set `MCP_BEARER_TOKEN`, `HERMES_MCP_OAUTH_CLIENT_ID` and `HERMES_MCP_OAUTH_CLIENT_SECRET` as runtime-only. Generate them with `hermes-mcp mint-bearer-token` and `hermes-mcp mint-client`. The OAuth values are required at startup but unused.
+
+---
+
 ## Configuration
 
 Runtime config lives on the volume, **not** in this repo:
@@ -302,54 +304,14 @@ chown finishes before hermes reads `config.yaml`, avoiding a permission race on 
   `coolify` (the app) can come up before the DB is ready and sit unhealthy — a `docker restart
   coolify` clears it.
 
-### Build-time patches against Codex (temporary)
+### Build-time patches
 
-Three `Dockerfile` patches work around problems with the ChatGPT Codex backend
-(`chatgpt.com/backend-api/codex`, provider `openai-codex`). All are idempotent and non-fatal
-(if their anchor text moves, they print a warning and skip rather than break the build). They are
-related but distinct: (a) stops Codex from **crashing**, (c) stops it **producing** the null output
-in the first place, and (b) makes Mnemosyne actually **use** Codex. Remove each when its upstream
-fix lands.
-
-> Confirmed community-wide (Nous "CODEX/OpenAI help megathread"): an OpenAI backend change began
-> streaming `response.output = null`. Nous shipped an official fix, but as of writing it is **not**
-> in the `nousresearch/hermes-agent:latest` Docker image — Docker/VPS users (us included) still get
-> the unpatched transport, so we patch it ourselves. The accepted fix is two parts: the SDK
-> null-guard (a) and the transport tool-less fix (c).
-
-- **(a) openai SDK null-guard** ([#17](https://github.com/aaka3207/hermes/pull/17), merged).
-  Codex began streaming events with `response.output = None`, which violates the OpenAI API
-  contract and crashes the `openai` SDK's streaming parser with `TypeError: 'NoneType' object is
-  not iterable` at `_parsing/_responses.py` (`for output in response.output`). This broke **every**
-  Codex call — both the agent's chat loop and Mnemosyne's memory ops. It is **not** an
-  auth/quota/model issue and is **not** fixable by upgrading `openai`: the offending line is
-  byte-identical from the pinned `openai` 2.24.0 through 2.38.0, so it's an upstream backend
-  regression. The Dockerfile patches the installed SDK to read `response.output or []`. **Remove
-  this patch when NousResearch/OpenAI ship an upstream fix.**
-
-- **(b) Mnemosyne host-LLM lazy-register** ([#18](https://github.com/aaka3207/hermes/pull/18)).
-  Mnemosyne can route its memory LLM ops (fact extraction + sleep/consolidation) through Hermes'
-  authenticated auxiliary client → Codex, gated by `MNEMOSYNE_HOST_LLM_ENABLED=true` (already set).
-  Its provider registers that host backend in `initialize()`, but the live gateway does **not** keep
-  it registered for the consolidation/extraction code paths (a module-identity / lifecycle quirk):
-  `get_host_llm_backend()` returns `None` there, so memory silently falls back to a non-LLM "AAAK"
-  compression encoder (lossy) for summaries and regex triples for facts — low quality. The Dockerfile
-  patches `mnemosyne/core/local_llm.py` so the host-backend gates self-heal: if no backend is
-  registered when an LLM call is attempted, it lazily calls `register_hermes_host_llm()`
-  (idempotent) on the spot. Verified: a fresh process with no prior registration now produces clean
-  LLM-extracted facts, so extraction + consolidation run on Codex (on the user's subscription, no
-  per-call cost) instead of AAAK/regex. Note this patches a root-owned pip package, so the step runs
-  at build time as root. **Remove this patch when Mnemosyne fixes gateway registration upstream.**
-
-- **(c) Codex transport tool-less fix.** Root-cause companion to (a). The transport
-  (`/opt/hermes/agent/transports/codex.py`) always put `"tools": response_tools` into the request
-  kwargs — even when `response_tools` was empty. The Codex backend answers an empty `tools` field by
-  streaming `response.output = None`, which is exactly what (a) then has to defend against. The
-  patch moves `tools` *inside* the existing `if response_tools:` guard, so tool-less calls omit the
-  field entirely and the backend returns real output. The main agent loop always carries tools so it
-  was unaffected; this mainly cleans up tool-less calls (memory consolidation / summaries via the
-  auxiliary client). Mirrors the community/Nous "transport patch". **Remove when the upstream image
-  ships the fixed transport** (verify with `grep -n 'kwargs\["tools"\]' /opt/hermes/agent/transports/codex.py`).
+The only build-time patch left is the Photon sidecar mirror list (`docker/photon-mirror-patch.py`),
+which adds the `.mjs` modules upstream's `_MIRROR_FILES` omits. It verifies the result and fails the
+build if it can't, and it no-ops once upstream fixes the list. The earlier openai SDK,
+Codex transport and Mnemosyne patches are gone: Hermes now reads the Codex stream without the SDK
+helper that crashed, and Mnemosyne is no longer in the image. The Cognee plugin and the hermes-lcm
+#588 boot guard left with the `dinefile` profile, so the image uses the base's own entrypoint.
 
 ---
 
