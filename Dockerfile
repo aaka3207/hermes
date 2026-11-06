@@ -1,6 +1,6 @@
-# Pinned by digest, not :latest: this is v0.22.6 (manifest list, amd64 + arm64).
+# Pinned by digest, not :latest: this is v0.23.0 (manifest list, amd64 + arm64).
 # Bump deliberately, after a test build.
-FROM nousresearch/hermes-agent@sha256:d27689bc6e8581ec884a7227c9101fdaebf6c853cff8859020dac14f21452b4d
+FROM nousresearch/hermes-agent@sha256:adb7890916de63245523492be8f68f9d2095fecbec4e2a6dab7960381f0fc002
 
 USER root
 
