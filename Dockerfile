@@ -1,6 +1,6 @@
-# Pinned by digest, not :latest: this is v0.23.0 (manifest list, amd64 + arm64).
-# Bump deliberately, after a test build.
-FROM nousresearch/hermes-agent@sha256:adb7890916de63245523492be8f68f9d2095fecbec4e2a6dab7960381f0fc002
+# Tracks the upstream `stable` channel (tagged releases only, no rcs). A rebuild
+# with --pull picks up the newest release; check `docker inspect` for the version.
+FROM nousresearch/hermes-agent:stable
 
 USER root
 
