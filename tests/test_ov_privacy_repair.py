@@ -100,6 +100,7 @@ class FakeAPI:
 
     def write(self, uri, content, mode="replace", tags=None, tag_mode="replace", wait=False):
         self.calls.append(("write", uri, tags))
+        self.last_wait = wait
         self.files[uri] = content
 
 
@@ -188,8 +189,9 @@ def test_restore_file_skips_clean_file():
 
 def test_restore_file_flags_bad_yaml():
     uri = "viking://resources/a.md"
-    api = FakeAPI(files={uri: f"---\nupdated_at: [{T}\n---\nbody\n"})
-    r = repair.restore_file(api, uri, {G: "x"})
+    api = FakeAPI(files={uri: f"---\nkey: x{T}\n---\nbody\n"})
+    assert repair.frontmatter_ok(api.files[uri]) is True
+    r = repair.restore_file(api, uri, {G: ": ["})
     assert r["yaml_ok"] is False and r["status"] == "failed" and api.calls == []
 
 
@@ -293,3 +295,17 @@ def test_fix_sidecars_dry_run_touches_nothing(tmp_path):
     api = EnsureFake({"viking://resources/areas/.abstract.md": f"{T}"})
     assert repair.main(["fix-sidecars", "--vault", str(tmp_path)], api=api) == 0
     assert api.calls == [] and api.ensured == []
+
+
+def test_restore_file_does_not_wait_for_semantic_processing():
+    uri = "viking://resources/a.md"
+    api = FakeAPI(files={uri: f"AI-{T}"})
+    repair.restore_file(api, uri, {G: "generated"})
+    assert api.last_wait is False
+
+
+def test_restore_file_writes_when_frontmatter_was_already_broken():
+    uri = "viking://resources/a.md"
+    api = FakeAPI(files={uri: f'---\nschedule: "0 16 * * 5" (friday)\nnote: {T}\n---\nbody\n'})
+    r = repair.restore_file(api, uri, {G: "generated"})
+    assert r["status"] == "written" and r["yaml_ok"] is False and r["yaml_preexisting_bad"] is True

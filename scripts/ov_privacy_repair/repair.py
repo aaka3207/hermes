@@ -139,9 +139,13 @@ def restore_file(api, uri, values):
         return {**rec, "status": "skipped"}
     rec["yaml_ok"] = frontmatter_ok(new)
     if rec["yaml_ok"] is False:
-        return {**rec, "status": "failed", "reason": "frontmatter does not parse"}
+        # Restoring words cannot break YAML that was already broken; only refuse new breakage.
+        if frontmatter_ok(text) is not False:
+            return {**rec, "status": "failed", "reason": "frontmatter does not parse"}
+        rec["yaml_preexisting_bad"] = True
     before = api.tags(uri)
-    api.write(uri, new, mode="replace", tags=before, tag_mode="replace", wait=True)
+    # wait=False: content is stored on return; only semantic/vector processing is queued.
+    api.write(uri, new, mode="replace", tags=before, tag_mode="replace", wait=False)
     left = sum(c for r, c in find_refs(api.download(uri).decode("utf-8")).items() if r in values)
     rec["tags_ok"] = api.tags(uri) == before
     ok = left == 0 and rec["tags_ok"]
