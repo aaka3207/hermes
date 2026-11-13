@@ -263,12 +263,20 @@ class EnsureFake(SidecarFake):
         self.calls.append(("rm", uri))
         del self.files[uri]
 
+    abstract_only = False
+
+    def download(self, uri):
+        if uri not in self.files:
+            raise RuntimeError(f"GET /api/v1/content/download -> 404: File not found: {uri}")
+        return self.files[uri].encode()
+
     def ensure_index(self, uri, fallback):
         if uri in self.busy:
             self.busy.discard(uri)
             raise RuntimeError("409 path_busy")
         self.ensured.append(uri)
-        for n in (".abstract.md", ".overview.md"):
+        names = (".abstract.md",) if self.abstract_only else (".abstract.md", ".overview.md")
+        for n in names:
             self.files[f"{uri}/{n}"] = "---\ngenerated_by: x\n---\nclean\n"
 
 
@@ -319,3 +327,19 @@ def test_restore_file_fails_when_server_rewrites_the_path():
     api.rewrite_spaces = True
     r = repair.restore_file(api, uri, {G: "generated"})
     assert r["status"] == "failed" and "rewrote" in r["reason"]
+
+
+def test_fix_sidecars_overview_not_yet_regenerated_is_pending_not_failed(tmp_path):
+    # ensure_directory_index can rebuild only level 0; the server writes .overview.md later.
+    v = seeded_vault(tmp_path)
+    d = "viking://resources/lxe/phoneuse/tools"
+    bad = {f"{d}/.abstract.md": {GS: 1}, f"{d}/.overview.md": {GS: 1}}
+    v.save_json("sidecars_baseline.json", {"checked": 2, "bad": bad})
+    api = EnsureFake({u: f"---\n{T}_by: x\n---\nbody\n" for u in bad})
+    api.abstract_only = True
+    rc = repair.main(["fix-sidecars", "--vault", str(tmp_path), "--execute", "--retry-wait", "0"],
+                     api=api)
+    rec = v.read_log("sidecars.jsonl")[-1]
+    assert rc == 0
+    assert rec["status"] == "ok" and rec["tokens_left"] == 0
+    assert rec["pending"] == [".overview.md"]

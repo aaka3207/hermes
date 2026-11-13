@@ -255,11 +255,19 @@ def cmd_fix_sidecars(args, api, vault):
                     fallback = text.split("\n---\n", 1)[1].strip() or fallback
                 api.rm(uri)
             rec["ensure"] = _ensure_with_retry(api, d, fallback, args.retries, args.retry_wait)
-            left = 0
+            left, pending = 0, []
             for name in SIDECARS:
-                left += api.download(f"{d}/{name}").decode("utf-8").count("{{ov_privacy:")
+                try:
+                    left += api.download(f"{d}/{name}").decode("utf-8").count("{{ov_privacy:")
+                except Exception as e:  # noqa: BLE001
+                    # ensure may rebuild only level 0; the server writes .overview.md later.
+                    if name == ".abstract.md" or "-> 404" not in str(e):
+                        raise
+                    pending.append(name)
             rec["status"] = "ok" if left == 0 else "failed"
             rec["tokens_left"] = left
+            if pending:
+                rec["pending"] = pending
         except Exception as e:  # noqa: BLE001 — log and continue; never carries values
             rec.update(status="failed", reason=f"{type(e).__name__}: {str(e)[:160]}")
         vault.append_log("sidecars.jsonl", rec)
