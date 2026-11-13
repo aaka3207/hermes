@@ -61,9 +61,9 @@ class PrivacyAPI:
         self.ov._req("DELETE", "/api/v1/fs", {"uri": uri})
 
     def dirs(self, uri):
-        """Every directory below uri (not uri itself)."""
+        """Every directory below uri (not uri itself). fs/tree stops at 3 levels unless told otherwise."""
         res = self.ov._req("GET", "/api/v1/fs/tree", {"uri": uri, "directories_only": "true",
-                                                      "node_limit": 100000})
+                                                      "node_limit": 100000, "level_limit": 100})
         return [n["uri"] for n in res if n.get("isDir")]
 
     def ensure_index(self, uri, fallback):

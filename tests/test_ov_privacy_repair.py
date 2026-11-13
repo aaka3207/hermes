@@ -343,3 +343,23 @@ def test_fix_sidecars_overview_not_yet_regenerated_is_pending_not_failed(tmp_pat
     assert rc == 0
     assert rec["status"] == "ok" and rec["tokens_left"] == 0
     assert rec["pending"] == [".overview.md"]
+
+
+class TreeOV:
+    """fs/tree that honours level_limit, default 3, like the server."""
+
+    def __init__(self, dirs):
+        self.dir_uris = dirs
+
+    def _req(self, method, path, params=None, body=None, raw=False):
+        base = params["uri"].count("/")
+        limit = int(params.get("level_limit", 3))
+        return [{"uri": u, "isDir": True} for u in self.dir_uris
+                if u.count("/") - base <= limit]
+
+
+def test_privacy_api_dirs_lists_folders_below_the_default_depth():
+    from privacy_api import PrivacyAPI
+    deep = "viking://resources/lxe/phoneuse/bridge/main"  # depth 4 below resources
+    api = PrivacyAPI(ov=TreeOV(["viking://resources/lxe", deep]))
+    assert deep in api.dirs("viking://resources")
