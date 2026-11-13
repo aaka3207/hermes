@@ -145,7 +145,12 @@ def restore_file(api, uri, values):
         rec["yaml_preexisting_bad"] = True
     before = api.tags(uri)
     # wait=False: content is stored on return; only semantic/vector processing is queued.
-    api.write(uri, new, mode="replace", tags=before, tag_mode="replace", wait=False)
+    res = api.write(uri, new, mode="replace", tags=before, tag_mode="replace", wait=False)
+    stored = res.get("uri", uri) if isinstance(res, dict) else uri
+    if stored != uri:
+        # The write route rewrites spaces to underscores: the original is untouched and a copy
+        # now exists at `stored`. Report it so the copy can be moved back with fs/mv.
+        return {**rec, "status": "failed", "reason": f"server rewrote path to {stored}"}
     left = sum(c for r, c in find_refs(api.download(uri).decode("utf-8")).items() if r in values)
     rec["tags_ok"] = api.tags(uri) == before
     ok = left == 0 and rec["tags_ok"]

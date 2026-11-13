@@ -101,7 +101,9 @@ class FakeAPI:
     def write(self, uri, content, mode="replace", tags=None, tag_mode="replace", wait=False):
         self.calls.append(("write", uri, tags))
         self.last_wait = wait
-        self.files[uri] = content
+        stored = uri.replace(" ", "_") if getattr(self, "rewrite_spaces", False) else uri
+        self.files[stored] = content
+        return {"uri": stored}
 
 
 def test_vault_permissions(tmp_path):
@@ -309,3 +311,11 @@ def test_restore_file_writes_when_frontmatter_was_already_broken():
     api = FakeAPI(files={uri: f'---\nschedule: "0 16 * * 5" (friday)\nnote: {T}\n---\nbody\n'})
     r = repair.restore_file(api, uri, {G: "generated"})
     assert r["status"] == "written" and r["yaml_ok"] is False and r["yaml_preexisting_bad"] is True
+
+
+def test_restore_file_fails_when_server_rewrites_the_path():
+    uri = "viking://user/owner/memories/preferences/ameer akashe/x.md"
+    api = FakeAPI(files={uri: f"AI-{T}"})
+    api.rewrite_spaces = True
+    r = repair.restore_file(api, uri, {G: "generated"})
+    assert r["status"] == "failed" and "rewrote" in r["reason"]
