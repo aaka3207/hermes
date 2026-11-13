@@ -13,8 +13,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts" / "ov_privacy_repair"))
 
+import json  # noqa: E402
+import stat  # noqa: E402
+
+import repair  # noqa: E402
 from classify import secret_shaped  # noqa: E402
 from tokens import find_refs, load_junk, restore_text  # noqa: E402
+from vault import Vault  # noqa: E402
 
 T = "{{ov_privacy:owner:viking://~/privacy/session/20261026_132346_51d03e#/values/xTTuSWRy}}"
 U = "{{ov_privacy:owner:viking://~/privacy/session/20261028_122904_44747d#/values/0_Qw8vX_}}"
@@ -59,3 +64,55 @@ def test_junk_list_shape():
     assert len(junk) == 67 and sum(g == "A" for g in junk.values()) == 28
     assert {("20261025_142726_e883a8", "nV_TDlDj"), ("20261025_171444_81f6d1", "E0JlFBto"),
             ("20261027_164725_a6e14c", "7Oae32xj")}.isdisjoint(junk)
+
+
+class FakeAPI:
+    """Stands in for PrivacyAPI and OV. Records every mutating call."""
+
+    def __init__(self, value="SENTINEL-VALUE-123", files=None, tags=None):
+        self.value = value
+        self.files = dict(files or {})
+        self.tag_map = dict(tags or {})
+        self.deleted = set()
+        self.calls = []
+
+    def field_value(self, ref):
+        return None if ref in self.deleted else self.value
+
+    def fields(self, target):
+        return [f for (t, f) in load_junk(REPO / "scripts/ov_privacy_repair/junk_fields.txt")
+                if t == target and (t, f) not in self.deleted]
+
+    def delete_field(self, ref):
+        self.calls.append(("delete_field", ref))
+        self.deleted.add(ref)
+
+    def grep(self, uri, pattern, node_limit=10000):
+        hits = [u for u in self.files if u.startswith(uri)]
+        return {"result": "Found\n\n" + "\n".join(f"{u}\n  L1 [x]: ..." for u in hits)}
+
+    def download(self, uri):
+        return self.files[uri].encode()
+
+    def tags(self, uri):
+        return list(self.tag_map.get(uri, []))
+
+    def write(self, uri, content, mode="replace", tags=None, tag_mode="replace", wait=False):
+        self.calls.append(("write", uri, tags))
+        self.files[uri] = content
+
+
+def test_vault_permissions(tmp_path):
+    v = Vault(tmp_path / "vault")
+    v.save_json("values.json", {"a": 1})
+    assert stat.S_IMODE(os.stat(v.path("values.json")).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(tmp_path / "vault").st_mode) == 0o700
+
+
+def test_snapshot_never_prints_values(tmp_path, capsys):
+    rc = repair.main(["snapshot", "--vault", str(tmp_path / "v")], api=FakeAPI())
+    out = capsys.readouterr()
+    assert rc == 0
+    assert "SENTINEL-VALUE-123" not in out.out + out.err
+    values = json.loads((tmp_path / "v" / "values.json").read_text())
+    assert len(values) == 67 and set(values.values()) == {"SENTINEL-VALUE-123"}
