@@ -14,6 +14,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts" / "ov_privacy_repair"))
 
 import json  # noqa: E402
+import urllib.parse  # noqa: E402
 import stat  # noqa: E402
 
 import repair  # noqa: E402
@@ -236,8 +237,14 @@ class SidecarFake(FakeAPI):
 
     def download(self, uri):
         if uri not in self.files:
-            raise KeyError(uri)
+            raise RuntimeError(f"GET /api/v1/content/download -> 404: File not found: {uri}")
         return self.files[uri].encode()
+
+    def grep(self, uri, pattern, node_limit=10000):
+        # the server's grep never scans directory sidecars
+        res = super().grep(uri, pattern, node_limit)
+        res["matches"] = [m for m in res["matches"] if not m["uri"].rsplit("/", 1)[1].startswith(".")]
+        return res
 
 
 def test_sidecars_finds_tokenized_abstracts(tmp_path):
@@ -363,3 +370,80 @@ def test_privacy_api_dirs_lists_folders_below_the_default_depth():
     deep = "viking://resources/lxe/phoneuse/bridge/main"  # depth 4 below resources
     api = PrivacyAPI(ov=TreeOV(["viking://resources/lxe", deep]))
     assert deep in api.dirs("viking://resources")
+
+
+def _fix(tmp_path, api, scan="baseline"):
+    return repair.main(["fix-sidecars", "--vault", str(tmp_path), "--from-scan", scan, "--execute",
+                        "--retry-wait", "0"], api=api)
+
+
+def test_fix_sidecars_rerun_keeps_the_saved_original(tmp_path):
+    v = seeded_vault(tmp_path)
+    d = "viking://resources/areas"
+    v.save_json("sidecars_baseline.json", {"checked": 1, "bad": {f"{d}/.abstract.md": {GS: 1}}})
+    api = EnsureFake({f"{d}/.abstract.md": f"---\n{T}_by: x\n---\norig\n"})
+    _fix(tmp_path, api)
+    (tmp_path / "sidecars.jsonl").unlink()  # force a second pass over the same dir
+    _fix(tmp_path, api)
+    saved = (tmp_path / "sidecar-orig" / urllib.parse.quote(f"{d}/.abstract.md", safe="")).read_text()
+    assert "orig" in saved and T in saved
+
+
+def test_fix_sidecars_rerun_after_rm_still_regenerates(tmp_path):
+    # crash between rm and ensure: the sidecar is gone, and the rerun must still ensure the dir
+    v = seeded_vault(tmp_path)
+    d = "viking://resources/areas"
+    v.save_json("sidecars_baseline.json", {"checked": 1, "bad": {f"{d}/.abstract.md": {GS: 1}}})
+    api = EnsureFake({})
+    assert _fix(tmp_path, api) == 0
+    assert api.ensured == [d]
+
+
+def test_fix_sidecars_skips_dirs_already_fixed(tmp_path):
+    v = seeded_vault(tmp_path)
+    d = "viking://resources/areas"
+    v.save_json("sidecars_baseline.json", {"checked": 1, "bad": {f"{d}/.abstract.md": {GS: 1}}})
+    v.append_log("sidecars.jsonl", {"dir": d, "status": "ok"})
+    api = EnsureFake({f"{d}/.abstract.md": "---\ngenerated_by: x\n---\nclean\n"})
+    assert _fix(tmp_path, api) == 0
+    assert api.ensured == [] and not any(c[0] == "rm" for c in api.calls)
+
+
+class FlakyDownload(SidecarFake):
+    def download(self, uri):
+        if uri.endswith("areas/.abstract.md"):
+            raise RuntimeError("GET /api/v1/content/download -> 500: boom")
+        return super().download(uri)
+
+
+def test_sidecars_counts_a_server_error_as_a_failure_not_a_clean_dir(tmp_path):
+    seeded_vault(tmp_path)
+    files = {"viking://resources/areas/.abstract.md": "x", "viking://resources/areas/x.md": "b"}
+    rc = repair.main(["sidecars", "--vault", str(tmp_path), "--scope", "viking://resources",
+                      "--label", "t"], api=FlakyDownload(files=files))
+    rep = json.loads((tmp_path / "sidecars_t.json").read_text())
+    assert rc == 1
+    assert rep["errors"] == ["viking://resources/areas/.abstract.md"]
+
+
+def test_verify_fails_on_a_tokenized_sidecar(tmp_path):
+    v = seeded_vault(tmp_path)
+    v.append_log("deleted.jsonl", {"ref": GS, "result": "deleted"})
+    files = {"viking://resources/areas/.abstract.md": f"---\n{T}_by: x\n---\n",
+             "viking://resources/areas/x.md": "clean"}
+    rc = repair.main(["verify", "--vault", str(tmp_path), "--scope", "viking://resources"],
+                     api=SidecarFake(files=files))
+    assert rc == 1
+
+
+def test_sidecar_commands_skip_session_archives(tmp_path):
+    v = seeded_vault(tmp_path)
+    s = "viking://user/owner/sessions/abc"
+    files = {f"{s}/.abstract.md": f"---\n{T}_by: x\n---\n", f"{s}/m.md": "b"}
+    rc = repair.main(["sidecars", "--vault", str(tmp_path), "--scope", "viking://user/owner",
+                      "--label", "t"], api=SidecarFake(files=files))
+    assert rc == 0
+    v.save_json("sidecars_baseline.json", {"checked": 1, "bad": {f"{s}/.abstract.md": {GS: 1}}})
+    api = EnsureFake(dict(files))
+    _fix(tmp_path, api)
+    assert api.ensured == [] and not any(c[0] == "rm" for c in api.calls)

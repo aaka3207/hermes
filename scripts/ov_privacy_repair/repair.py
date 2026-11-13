@@ -192,35 +192,65 @@ def cmd_verify(args, api, vault):
     for scope in args.scope:
         found, _ = scan_scope(api, scope, done)
         left.update(found)
-    vault.save_json("scan_after.json", {"files": left})
-    for uri, hits in sorted(left.items()):
+    # grep never scans directory sidecars, so check those by download
+    side_bad, checked, errors = {}, 0, []
+    for scope in args.scope:
+        b, c, e = scan_sidecars(api, scope, done)
+        side_bad.update(b)
+        checked += c
+        errors += e
+    vault.save_json("scan_after.json", {"files": left, "sidecars": side_bad, "sidecar_errors": errors})
+    for uri, hits in sorted({**left, **side_bad}.items()):
         print(f"  {uri}: {hits}")
-    print(f"{len(left)} files still hold deleted-ref tokens")
-    return 1 if left else 0
+    print(f"{len(left)} files and {len(side_bad)} of {checked} sidecars still hold deleted-ref tokens"
+          f"; {len(errors)} sidecars unreadable")
+    return 1 if left or side_bad or errors else 0
 
 
 SIDECARS = (".abstract.md", ".overview.md")
 
 
+def _in_sessions(uri):
+    return (uri.rstrip("/") + "/").startswith(SESSIONS_PREFIX)
+
+
+def scan_sidecars(api, scope, refs):
+    """Download every directory sidecar under scope (grep skips them) -> (bad, checked, errors).
+
+    Only a 404 means "no sidecar here"; any other failure is an error, never a clean directory.
+    Session archives are out of scope.
+    """
+    bad, checked, errors = {}, 0, []
+    root = scope.rstrip("/")
+    for d in [root] + list(api.dirs(root)):
+        if _in_sessions(d):
+            continue
+        for name in SIDECARS:
+            uri = f"{d}/{name}"
+            try:
+                text = api.download(uri).decode("utf-8")
+            except Exception as e:  # noqa: BLE001
+                if "-> 404" not in str(e):
+                    errors.append(uri)
+                continue
+            checked += 1
+            hits = {ref_str(r): n for r, n in find_refs(text).items() if r in refs}
+            if hits:
+                bad[uri] = hits
+    return bad, checked, errors
+
+
 def cmd_sidecars(args, api, vault):
-    """Grep skips directory sidecars, so download each one and look for junk tokens."""
     junk = load_junk(JUNK_FILE)
-    bad, checked = {}, 0
+    bad, checked, errors = {}, 0, []
     for scope in args.scope:
-        for d in [scope.rstrip("/")] + list(api.dirs(scope.rstrip("/"))):
-            for name in SIDECARS:
-                uri = f"{d}/{name}"
-                try:
-                    text = api.download(uri).decode("utf-8")
-                except Exception:  # noqa: BLE001 — a directory without this sidecar
-                    continue
-                checked += 1
-                hits = {ref_str(r): n for r, n in find_refs(text).items() if r in junk}
-                if hits:
-                    bad[uri] = hits
-    vault.save_json(f"sidecars_{args.label}.json", {"checked": checked, "bad": bad})
-    print(f"{checked} sidecars checked, {len(bad)} hold junk tokens")
-    return 1 if bad else 0
+        b, c, e = scan_sidecars(api, scope, junk)
+        bad.update(b)
+        checked += c
+        errors += e
+    vault.save_json(f"sidecars_{args.label}.json", {"checked": checked, "bad": bad, "errors": errors})
+    print(f"{checked} sidecars checked, {len(bad)} hold junk tokens, {len(errors)} unreadable")
+    return 1 if bad or errors else 0
 
 
 def _ensure_with_retry(api, d, fallback, tries, wait):
@@ -236,9 +266,12 @@ def _ensure_with_retry(api, d, fallback, tries, wait):
 def cmd_fix_sidecars(args, api, vault):
     """Server refuses to rewrite or create a malformed sidecar, so: save, remove, regenerate."""
     bad = vault.load_json(f"sidecars_{args.from_scan}.json")["bad"]
+    done = {r["dir"] for r in vault.read_log("sidecars.jsonl") if r.get("status") == "ok"}
     by_dir = {}
     for uri in bad:
-        by_dir.setdefault(uri.rsplit("/", 1)[0], []).append(uri)
+        d = uri.rsplit("/", 1)[0]
+        if not _in_sessions(d) and d not in done:
+            by_dir.setdefault(d, []).append(uri)
     order = sorted(by_dir, key=lambda d: (-d.count("/"), d))
     print(f"{len(order)} directories, {len(bad)} sidecars")
     if not args.execute:
@@ -249,8 +282,17 @@ def cmd_fix_sidecars(args, api, vault):
         try:
             fallback = f"Directory {d.rsplit('/', 1)[-1]}."
             for uri in sorted(by_dir[d]):
-                text = api.download(uri).decode("utf-8")
-                vault.save_text(f"sidecar-orig/{urllib.parse.quote(uri, safe='')}", text)
+                saved = f"sidecar-orig/{urllib.parse.quote(uri, safe='')}"
+                try:
+                    text = api.download(uri).decode("utf-8")
+                except Exception as e:  # noqa: BLE001
+                    if "-> 404" not in str(e):
+                        raise
+                    continue  # removed by an earlier, interrupted run: go straight to ensure
+                if vault.path(saved).exists():
+                    text = vault.path(saved).read_text()  # keep the first original, not a rebuilt copy
+                else:
+                    vault.save_text(saved, text)
                 if uri.endswith(".abstract.md") and "\n---\n" in text:
                     fallback = text.split("\n---\n", 1)[1].strip() or fallback
                 api.rm(uri)
