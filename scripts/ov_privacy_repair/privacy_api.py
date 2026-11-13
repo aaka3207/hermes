@@ -66,6 +66,11 @@ class PrivacyAPI:
                                                       "node_limit": 100000})
         return [n["uri"] for n in res if n.get("isDir")]
 
+    def ensure_index(self, uri, fallback):
+        """Regenerate a directory's sidecars. Raises OVError (409 when the path is busy)."""
+        return self.ov._req("POST", "/api/v1/content/ensure_directory_index",
+                            body={"uri": uri, "fallback_abstract": fallback, "wait": True})
+
     # delegated content calls
     def grep(self, uri, pattern, node_limit=10000):
         return self.ov.grep(uri, pattern, node_limit=node_limit)

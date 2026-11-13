@@ -11,6 +11,7 @@ and never printed.
 import argparse
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 import yaml
@@ -213,6 +214,52 @@ def cmd_sidecars(args, api, vault):
     return 1 if bad else 0
 
 
+def _ensure_with_retry(api, d, fallback, tries, wait):
+    for attempt in range(tries):
+        try:
+            return api.ensure_index(d, fallback)
+        except Exception as e:  # noqa: BLE001 — retry only a busy path
+            if "409" not in str(e) or attempt == tries - 1:
+                raise
+            time.sleep(wait)
+
+
+def cmd_fix_sidecars(args, api, vault):
+    """Server refuses to rewrite or create a malformed sidecar, so: save, remove, regenerate."""
+    bad = vault.load_json(f"sidecars_{args.from_scan}.json")["bad"]
+    by_dir = {}
+    for uri in bad:
+        by_dir.setdefault(uri.rsplit("/", 1)[0], []).append(uri)
+    order = sorted(by_dir, key=lambda d: (-d.count("/"), d))
+    print(f"{len(order)} directories, {len(bad)} sidecars")
+    if not args.execute:
+        return 0
+    failed = 0
+    for d in order:
+        rec = {"dir": d, "ts": time.time()}
+        try:
+            fallback = f"Directory {d.rsplit('/', 1)[-1]}."
+            for uri in sorted(by_dir[d]):
+                text = api.download(uri).decode("utf-8")
+                vault.save_text(f"sidecar-orig/{urllib.parse.quote(uri, safe='')}", text)
+                if uri.endswith(".abstract.md") and "\n---\n" in text:
+                    fallback = text.split("\n---\n", 1)[1].strip() or fallback
+                api.rm(uri)
+            rec["ensure"] = _ensure_with_retry(api, d, fallback, args.retries, args.retry_wait)
+            left = 0
+            for name in SIDECARS:
+                left += api.download(f"{d}/{name}").decode("utf-8").count("{{ov_privacy:")
+            rec["status"] = "ok" if left == 0 else "failed"
+            rec["tokens_left"] = left
+        except Exception as e:  # noqa: BLE001 — log and continue; never carries values
+            rec.update(status="failed", reason=f"{type(e).__name__}: {str(e)[:160]}")
+        vault.append_log("sidecars.jsonl", rec)
+        failed += rec["status"] != "ok"
+        print(f"  {rec['status']:<6} {d}")
+    print(f"{failed} failed")
+    return 1 if failed else 0
+
+
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--vault", default=str(DEFAULT_ROOT))
@@ -234,6 +281,11 @@ def build_parser():
     sd = sub.add_parser("sidecars", parents=[common])
     sd.add_argument("--scope", action="append", required=True)
     sd.add_argument("--label", default="baseline")
+    fs = sub.add_parser("fix-sidecars", parents=[common])
+    fs.add_argument("--from-scan", default="baseline")
+    fs.add_argument("--execute", action="store_true")
+    fs.add_argument("--retries", type=int, default=30)
+    fs.add_argument("--retry-wait", type=float, default=20)
     v = sub.add_parser("verify", parents=[common])
     v.add_argument("--scope", action="append", required=True)
     return p
@@ -246,7 +298,8 @@ def main(argv=None, api=None):
         api = PrivacyAPI()
     vault = Vault(args.vault)
     return {"snapshot": cmd_snapshot, "scan": cmd_scan, "delete": cmd_delete,
-            "restore": cmd_restore, "verify": cmd_verify, "sidecars": cmd_sidecars}[args.cmd](args, api, vault)
+            "restore": cmd_restore, "verify": cmd_verify, "sidecars": cmd_sidecars,
+            "fix-sidecars": cmd_fix_sidecars}[args.cmd](args, api, vault)
 
 
 if __name__ == "__main__":

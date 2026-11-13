@@ -247,3 +247,49 @@ def test_sidecars_finds_tokenized_abstracts(tmp_path):
     bad = json.loads((tmp_path / "sidecars_t.json").read_text())["bad"]
     assert rc == 1
     assert sorted(bad) == ["viking://resources/.abstract.md", "viking://resources/areas/.overview.md"]
+
+
+class EnsureFake(SidecarFake):
+    def __init__(self, files, busy_once=()):
+        super().__init__(files=files)
+        self.busy = set(busy_once)
+        self.ensured = []
+
+    def rm(self, uri):
+        self.calls.append(("rm", uri))
+        del self.files[uri]
+
+    def ensure_index(self, uri, fallback):
+        if uri in self.busy:
+            self.busy.discard(uri)
+            raise RuntimeError("409 path_busy")
+        self.ensured.append(uri)
+        for n in (".abstract.md", ".overview.md"):
+            self.files[f"{uri}/{n}"] = "---\ngenerated_by: x\n---\nclean\n"
+
+
+def test_fix_sidecars_deepest_first_saves_originals(tmp_path):
+    v = seeded_vault(tmp_path)
+    bad = {"viking://resources/areas/.abstract.md": {GS: 1},
+           "viking://resources/areas/therapy/.overview.md": {GS: 1}}
+    v.save_json("sidecars_baseline.json", {"checked": 4, "bad": bad})
+    files = {u: f"---\n{T}_by: x\n---\nbody {u}\n" for u in bad}
+    files["viking://resources/areas/therapy/.abstract.md"] = "---\ngenerated_by: x\n---\nok\n"
+    api = EnsureFake(files, busy_once={"viking://resources/areas"})
+    rc = repair.main(["fix-sidecars", "--vault", str(tmp_path), "--execute", "--retry-wait", "0"],
+                     api=api)
+    assert rc == 0
+    assert api.ensured == ["viking://resources/areas/therapy", "viking://resources/areas"]
+    assert ("rm", "viking://resources/areas/therapy/.abstract.md") not in api.calls
+    saved = sorted(p.name for p in (tmp_path / "sidecar-orig").iterdir())
+    assert len(saved) == 2
+    assert "ov_privacy" not in api.files["viking://resources/areas/.abstract.md"]
+
+
+def test_fix_sidecars_dry_run_touches_nothing(tmp_path):
+    v = seeded_vault(tmp_path)
+    v.save_json("sidecars_baseline.json", {"checked": 1, "bad": {
+        "viking://resources/areas/.abstract.md": {GS: 1}}})
+    api = EnsureFake({"viking://resources/areas/.abstract.md": f"{T}"})
+    assert repair.main(["fix-sidecars", "--vault", str(tmp_path)], api=api) == 0
+    assert api.calls == [] and api.ensured == []

@@ -23,6 +23,16 @@ class Vault:
         os.chmod(self.path(name), 0o600)
         return fd
 
+    def save_text(self, name, text):
+        """Write text to name (may include one subdirectory, created 0700)."""
+        sub = self.path(name).parent
+        if sub != self.root:
+            sub.mkdir(exist_ok=True)
+            os.chmod(sub, 0o700)
+        fd = self._open(name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+
     def save_json(self, name, obj):
         fd = self._open(name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
         with os.fdopen(fd, "w") as f:
