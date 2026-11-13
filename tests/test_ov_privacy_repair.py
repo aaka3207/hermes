@@ -88,8 +88,9 @@ class FakeAPI:
         self.deleted.add(ref)
 
     def grep(self, uri, pattern, node_limit=10000):
-        hits = [u for u in self.files if u.startswith(uri)]
-        return {"result": "Found\n\n" + "\n".join(f"{u}\n  L1 [x]: ..." for u in hits)}
+        hits = [u for u in self.files if u.startswith(uri) and pattern in self.files[u]]
+        return {"matches": [{"uri": u, "line": 1, "content": "..."} for u in hits for _ in (0, 1)],
+                "files_scanned": len(self.files)}
 
     def download(self, uri):
         return self.files[uri].encode()
@@ -116,3 +117,15 @@ def test_snapshot_never_prints_values(tmp_path, capsys):
     assert "SENTINEL-VALUE-123" not in out.out + out.err
     values = json.loads((tmp_path / "v" / "values.json").read_text())
     assert len(values) == 67 and set(values.values()) == {"SENTINEL-VALUE-123"}
+
+
+def test_scan_aggregates_junk_only(tmp_path):
+    files = {"viking://resources/a.md": f"x {T} {T} {C}", "viking://resources/b.md": f"u{U} 2026",
+             "viking://resources/clean.md": "nothing", "viking://user/owner/memories/m.md": f"{T}"}
+    rc = repair.main(["scan", "--vault", str(tmp_path), "--scope", "viking://resources",
+                      "--label", "t"], api=FakeAPI(files=files))
+    out = json.loads((tmp_path / "scan_t.json").read_text())
+    assert rc == 0
+    assert out["totals"] == {"20261026_132346_51d03e#xTTuSWRy": {"occ": 2, "files": 1},
+                             "20261028_122904_44747d#0_Qw8vX_": {"occ": 1, "files": 1}}
+    assert sorted(out["files"]) == ["viking://resources/a.md", "viking://resources/b.md"]

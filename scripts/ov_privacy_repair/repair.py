@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from classify import secret_shaped  # noqa: E402
-from tokens import load_junk, ref_str  # noqa: E402
+from tokens import find_refs, load_junk, ref_str  # noqa: E402
 from vault import DEFAULT_ROOT, Vault  # noqa: E402
 
 JUNK_FILE = HERE / "junk_fields.txt"
@@ -47,12 +47,45 @@ def cmd_snapshot(args, api, vault):
     return 0
 
 
+def scan_scope(api, scope, junk):
+    """Return ({uri: {ref_str: count}}, files_scanned) for junk tokens under one scope."""
+    res = api.grep(scope, "ov_privacy", node_limit=10000)
+    uris = sorted({m["uri"] for m in res.get("matches", [])})
+    files = {}
+    for uri in uris:
+        refs = find_refs(api.download(uri).decode("utf-8"))
+        hit = {ref_str(r): n for r, n in refs.items() if r in junk}
+        if hit:
+            files[uri] = hit
+    return files, res.get("files_scanned")
+
+
+def cmd_scan(args, api, vault):
+    junk = load_junk(JUNK_FILE)
+    files, totals = {}, {}
+    for scope in args.scope:
+        found, scanned = scan_scope(api, scope, junk)
+        files.update(found)
+        occ = sum(sum(h.values()) for h in found.values())
+        print(f"{scope}: {occ} occurrences in {len(found)} files (files_scanned={scanned})")
+    for hits in files.values():
+        for ref, n in hits.items():
+            t = totals.setdefault(ref, {"occ": 0, "files": 0})
+            t["occ"] += n
+            t["files"] += 1
+    vault.save_json(f"scan_{args.label}.json", {"files": files, "totals": totals})
+    return 0
+
+
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--vault", default=str(DEFAULT_ROOT))
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("snapshot", parents=[common])
+    sc = sub.add_parser("scan", parents=[common])
+    sc.add_argument("--scope", action="append", required=True)
+    sc.add_argument("--label", default="baseline")
     return p
 
 
@@ -62,7 +95,7 @@ def main(argv=None, api=None):
         from privacy_api import PrivacyAPI
         api = PrivacyAPI()
     vault = Vault(args.vault)
-    return {"snapshot": cmd_snapshot}[args.cmd](args, api, vault)
+    return {"snapshot": cmd_snapshot, "scan": cmd_scan}[args.cmd](args, api, vault)
 
 
 if __name__ == "__main__":
