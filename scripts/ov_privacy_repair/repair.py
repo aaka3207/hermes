@@ -189,6 +189,30 @@ def cmd_verify(args, api, vault):
     return 1 if left else 0
 
 
+SIDECARS = (".abstract.md", ".overview.md")
+
+
+def cmd_sidecars(args, api, vault):
+    """Grep skips directory sidecars, so download each one and look for junk tokens."""
+    junk = load_junk(JUNK_FILE)
+    bad, checked = {}, 0
+    for scope in args.scope:
+        for d in [scope.rstrip("/")] + list(api.dirs(scope.rstrip("/"))):
+            for name in SIDECARS:
+                uri = f"{d}/{name}"
+                try:
+                    text = api.download(uri).decode("utf-8")
+                except Exception:  # noqa: BLE001 — a directory without this sidecar
+                    continue
+                checked += 1
+                hits = {ref_str(r): n for r, n in find_refs(text).items() if r in junk}
+                if hits:
+                    bad[uri] = hits
+    vault.save_json(f"sidecars_{args.label}.json", {"checked": checked, "bad": bad})
+    print(f"{checked} sidecars checked, {len(bad)} hold junk tokens")
+    return 1 if bad else 0
+
+
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--vault", default=str(DEFAULT_ROOT))
@@ -207,6 +231,9 @@ def build_parser():
     r.add_argument("--uri", action="append")
     r.add_argument("--from-scan", default="baseline")
     r.add_argument("--execute", action="store_true")
+    sd = sub.add_parser("sidecars", parents=[common])
+    sd.add_argument("--scope", action="append", required=True)
+    sd.add_argument("--label", default="baseline")
     v = sub.add_parser("verify", parents=[common])
     v.add_argument("--scope", action="append", required=True)
     return p
@@ -219,7 +246,7 @@ def main(argv=None, api=None):
         api = PrivacyAPI()
     vault = Vault(args.vault)
     return {"snapshot": cmd_snapshot, "scan": cmd_scan, "delete": cmd_delete,
-            "restore": cmd_restore, "verify": cmd_verify}[args.cmd](args, api, vault)
+            "restore": cmd_restore, "verify": cmd_verify, "sidecars": cmd_sidecars}[args.cmd](args, api, vault)
 
 
 if __name__ == "__main__":

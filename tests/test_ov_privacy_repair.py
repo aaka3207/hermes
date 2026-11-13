@@ -223,3 +223,27 @@ def test_privacy_api_treats_missing_target_as_gone():
     assert api.fields("20261028_122904_44747d") == []
     assert api.field_value(P) is None
     api.delete_field(P)  # already gone: must not raise
+
+
+class SidecarFake(FakeAPI):
+    def dirs(self, uri):
+        return sorted({u.rsplit("/", 1)[0] for u in self.files
+                       if u.startswith(uri + "/") and u.rsplit("/", 1)[0] != uri})
+
+    def download(self, uri):
+        if uri not in self.files:
+            raise KeyError(uri)
+        return self.files[uri].encode()
+
+
+def test_sidecars_finds_tokenized_abstracts(tmp_path):
+    seeded_vault(tmp_path)
+    files = {"viking://resources/.abstract.md": f"---\n{T}_by: x\n---\n",
+             "viking://resources/areas/.overview.md": f"---\n{T}_by: x\n---\n",
+             "viking://resources/areas/.abstract.md": "---\ngenerated_by: x\n---\n",
+             "viking://resources/areas/x.md": "body"}
+    rc = repair.main(["sidecars", "--vault", str(tmp_path), "--scope", "viking://resources",
+                      "--label", "t"], api=SidecarFake(files=files))
+    bad = json.loads((tmp_path / "sidecars_t.json").read_text())["bad"]
+    assert rc == 1
+    assert sorted(bad) == ["viking://resources/.abstract.md", "viking://resources/areas/.overview.md"]
