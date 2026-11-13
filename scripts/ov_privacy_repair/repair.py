@@ -10,13 +10,16 @@ and never printed.
 """
 import argparse
 import sys
+import time
 from pathlib import Path
+
+import yaml
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from classify import secret_shaped  # noqa: E402
-from tokens import find_refs, load_junk, ref_str  # noqa: E402
+from tokens import find_refs, load_junk, parse_ref, ref_str, restore_text  # noqa: E402
 from vault import DEFAULT_ROOT, Vault  # noqa: E402
 
 JUNK_FILE = HERE / "junk_fields.txt"
@@ -77,6 +80,114 @@ def cmd_scan(args, api, vault):
     return 0
 
 
+def deleted_refs(vault):
+    return {r["ref"] for r in vault.read_log("deleted.jsonl") if r["result"] == "deleted"}
+
+
+def cmd_delete(args, api, vault):
+    junk = load_junk(JUNK_FILE)
+    report = vault.load_json("snapshot_report.json")
+    saved = vault.load_json("values.json")
+    wanted = list(args.ref or []) + [ref_str(r) for r, g in junk.items() if g == args.group]
+    refused = [r for r in wanted
+               if parse_ref(r) not in junk or r not in saved or report.get(r, {}).get("secret_shaped")]
+    if refused or not wanted:
+        print("REFUSED (unlisted, unsaved or secret-shaped): " + ", ".join(refused or ["<none given>"]),
+              file=sys.stderr)
+        return 2
+    done = deleted_refs(vault)
+    todo = [r for r in wanted if r not in done]
+    print(f"{len(todo)} to delete, {len(wanted) - len(todo)} already deleted")
+    if not args.execute:
+        for r in todo:
+            print(f"  would delete {r}")
+        return 0
+    failed = 0
+    for r in todo:
+        ref = parse_ref(r)
+        api.delete_field(ref)
+        gone = api.field_value(ref) is None and ref[1] not in api.fields(ref[0])
+        result = "deleted" if gone else "still_present"
+        failed += not gone
+        vault.append_log("deleted.jsonl", {"ref": r, "ts": time.time(), "result": result})
+        print(f"  {result} {r}")
+    return 1 if failed else 0
+
+
+def frontmatter_ok(text):
+    """None if the file has no frontmatter, else whether it parses as YAML."""
+    if not text.startswith("---\n"):
+        return None
+    end = text.find("\n---", 4)
+    if end == -1:
+        return False
+    try:
+        yaml.safe_load(text[4:end])
+    except yaml.YAMLError:
+        return False
+    return True
+
+
+def restore_file(api, uri, values):
+    """Put back the plaintext for tokens of `values` refs in one file. Values never logged."""
+    text = api.download(uri).decode("utf-8")
+    new, n = restore_text(text, values)
+    rec = {"uri": uri, "replaced": n, "tags_ok": None, "yaml_ok": None}
+    if n == 0:
+        return {**rec, "status": "skipped"}
+    rec["yaml_ok"] = frontmatter_ok(new)
+    if rec["yaml_ok"] is False:
+        return {**rec, "status": "failed", "reason": "frontmatter does not parse"}
+    before = api.tags(uri)
+    api.write(uri, new, mode="replace", tags=before, tag_mode="replace", wait=True)
+    left = sum(c for r, c in find_refs(api.download(uri).decode("utf-8")).items() if r in values)
+    rec["tags_ok"] = api.tags(uri) == before
+    ok = left == 0 and rec["tags_ok"]
+    return {**rec, "status": "written" if ok else "failed",
+            **({} if ok else {"reason": f"{left} tokens left" if left else "tags changed"})}
+
+
+def cmd_restore(args, api, vault):
+    done = deleted_refs(vault)
+    saved = vault.load_json("values.json")
+    values = {parse_ref(r): v for r, v in saved.items() if r in done}
+    if args.uri:
+        uris = list(args.uri)
+    else:
+        scanned = vault.load_json(f"scan_{args.from_scan}.json")["files"]
+        uris = sorted(u for u in scanned if any(u.startswith(s) for s in args.scope))
+    uris = [u for u in uris if "/sessions/" not in u]
+    print(f"{len(uris)} files, {len(values)} deleted refs eligible")
+    if not args.execute:
+        return 0
+    failed = 0
+    for uri in uris:
+        vault.append_log("restore.jsonl", {"uri": uri, "ts": time.time(), "status": "started"})
+        try:
+            rec = restore_file(api, uri, values)
+        except Exception as e:  # noqa: BLE001 — log and continue; message never carries values
+            rec = {"uri": uri, "status": "failed", "reason": type(e).__name__}
+        rec["ts"] = time.time()
+        vault.append_log("restore.jsonl", rec)
+        failed += rec["status"] == "failed"
+        print(f"  {rec['status']:<8} n={rec.get('replaced')} yaml={rec.get('yaml_ok')} {uri}")
+    print(f"{failed} failed")
+    return 1 if failed else 0
+
+
+def cmd_verify(args, api, vault):
+    done = {parse_ref(r) for r in deleted_refs(vault)}
+    left = {}
+    for scope in args.scope:
+        found, _ = scan_scope(api, scope, done)
+        left.update(found)
+    vault.save_json("scan_after.json", {"files": left})
+    for uri, hits in sorted(left.items()):
+        print(f"  {uri}: {hits}")
+    print(f"{len(left)} files still hold deleted-ref tokens")
+    return 1 if left else 0
+
+
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--vault", default=str(DEFAULT_ROOT))
@@ -86,6 +197,17 @@ def build_parser():
     sc = sub.add_parser("scan", parents=[common])
     sc.add_argument("--scope", action="append", required=True)
     sc.add_argument("--label", default="baseline")
+    d = sub.add_parser("delete", parents=[common])
+    d.add_argument("--ref", action="append")
+    d.add_argument("--group", choices=["A", "B"])
+    d.add_argument("--execute", action="store_true")
+    r = sub.add_parser("restore", parents=[common])
+    r.add_argument("--scope", action="append", default=[])
+    r.add_argument("--uri", action="append")
+    r.add_argument("--from-scan", default="baseline")
+    r.add_argument("--execute", action="store_true")
+    v = sub.add_parser("verify", parents=[common])
+    v.add_argument("--scope", action="append", required=True)
     return p
 
 
@@ -95,7 +217,8 @@ def main(argv=None, api=None):
         from privacy_api import PrivacyAPI
         api = PrivacyAPI()
     vault = Vault(args.vault)
-    return {"snapshot": cmd_snapshot, "scan": cmd_scan}[args.cmd](args, api, vault)
+    return {"snapshot": cmd_snapshot, "scan": cmd_scan, "delete": cmd_delete,
+            "restore": cmd_restore, "verify": cmd_verify}[args.cmd](args, api, vault)
 
 
 if __name__ == "__main__":

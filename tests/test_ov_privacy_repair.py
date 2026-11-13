@@ -129,3 +129,73 @@ def test_scan_aggregates_junk_only(tmp_path):
     assert out["totals"] == {"20261026_132346_51d03e#xTTuSWRy": {"occ": 2, "files": 1},
                              "20261028_122904_44747d#0_Qw8vX_": {"occ": 1, "files": 1}}
     assert sorted(out["files"]) == ["viking://resources/a.md", "viking://resources/b.md"]
+
+
+GS, PS = "20261026_132346_51d03e#xTTuSWRy", "20261028_122904_44747d#0_Qw8vX_"
+CRED = "20261013_204404_9825527c#0fVOnDYb"
+
+
+def seeded_vault(tmp_path, shaped=()):
+    v = Vault(tmp_path)
+    junk = load_junk(REPO / "scripts/ov_privacy_repair/junk_fields.txt")
+    keys = [f"{t}#{f}" for t, f in junk]
+    v.save_json("values.json", {k: "generated" if k == GS else "pdated_at:" if k == PS else "w"
+                                for k in keys})
+    v.save_json("snapshot_report.json", {k: {"group": junk[tuple(k.split("#"))], "len": 1,
+                                             "present": True, "secret_shaped": k in shaped}
+                                         for k in keys})
+    return v
+
+
+def test_delete_refuses_unlisted_and_secret_shaped(tmp_path):
+    seeded_vault(tmp_path, shaped={PS})
+    for ref in (CRED, PS):
+        api = FakeAPI()
+        rc = repair.main(["delete", "--vault", str(tmp_path), "--ref", ref, "--execute"], api=api)
+        assert rc == 2 and not [c for c in api.calls if c[0] == "delete_field"]
+
+
+def test_delete_dry_run_does_nothing(tmp_path):
+    seeded_vault(tmp_path)
+    api = FakeAPI()
+    assert repair.main(["delete", "--vault", str(tmp_path), "--ref", GS], api=api) == 0
+    assert api.calls == []
+
+
+def test_delete_execute_logs_and_verifies(tmp_path):
+    v = seeded_vault(tmp_path)
+    api = FakeAPI()
+    assert repair.main(["delete", "--vault", str(tmp_path), "--ref", GS, "--execute"], api=api) == 0
+    assert api.calls == [("delete_field", G)]
+    assert [r["ref"] for r in v.read_log("deleted.jsonl") if r["result"] == "deleted"] == [GS]
+
+
+def test_restore_file_round_trips_tags():
+    uri = "viking://resources/a.md"
+    api = FakeAPI(files={uri: f"AI-{T} text"}, tags={uri: ["topic=adhd"]})
+    r = repair.restore_file(api, uri, {G: "generated"})
+    assert api.calls == [("write", uri, ["topic=adhd"])]
+    assert api.files[uri] == "AI-generated text"
+    assert r["status"] == "written" and r["replaced"] == 1 and r["tags_ok"] is True
+
+
+def test_restore_file_skips_clean_file():
+    uri = "viking://resources/a.md"
+    api = FakeAPI(files={uri: f"only a credential {C}"})
+    r = repair.restore_file(api, uri, {G: "generated"})
+    assert r["status"] == "skipped" and api.calls == []
+
+
+def test_restore_file_flags_bad_yaml():
+    uri = "viking://resources/a.md"
+    api = FakeAPI(files={uri: f"---\nupdated_at: [{T}\n---\nbody\n"})
+    r = repair.restore_file(api, uri, {G: "x"})
+    assert r["yaml_ok"] is False and r["status"] == "failed" and api.calls == []
+
+
+def test_restore_file_checks_yaml_on_good_frontmatter():
+    uri = "viking://resources/a.md"
+    api = FakeAPI(files={uri: f"---\nstatus: saved\nu{U} 2026-11-06\n---\nbody\n"})
+    r = repair.restore_file(api, uri, {P: "pdated_at:"})
+    assert r["yaml_ok"] is True and r["status"] == "written"
+    assert api.files[uri].startswith("---\nstatus: saved\nupdated_at: 2026-11-06\n")
