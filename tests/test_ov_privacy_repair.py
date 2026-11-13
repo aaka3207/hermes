@@ -199,3 +199,13 @@ def test_restore_file_checks_yaml_on_good_frontmatter():
     r = repair.restore_file(api, uri, {P: "pdated_at:"})
     assert r["yaml_ok"] is True and r["status"] == "written"
     assert api.files[uri].startswith("---\nstatus: saved\nupdated_at: 2026-11-06\n")
+
+
+def test_restore_scope_keeps_therapy_sessions_but_not_owner_sessions(tmp_path, capsys):
+    v = seeded_vault(tmp_path)
+    v.save_json("scan_baseline.json", {"files": {
+        "viking://resources/areas/therapy/sessions/2026-10-30/transcript.md": {GS: 1},
+        "viking://user/owner/sessions/s1/messages.md": {GS: 1}}})
+    repair.main(["restore", "--vault", str(tmp_path), "--scope", "viking://resources",
+                 "--scope", "viking://user"], api=FakeAPI())
+    assert "1 files" in capsys.readouterr().out

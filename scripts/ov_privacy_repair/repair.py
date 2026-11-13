@@ -23,6 +23,7 @@ from tokens import find_refs, load_junk, parse_ref, ref_str, restore_text  # noq
 from vault import DEFAULT_ROOT, Vault  # noqa: E402
 
 JUNK_FILE = HERE / "junk_fields.txt"
+SESSIONS_PREFIX = "viking://user/owner/sessions/"  # session archives: out of scope
 
 
 def cmd_snapshot(args, api, vault):
@@ -156,7 +157,7 @@ def cmd_restore(args, api, vault):
     else:
         scanned = vault.load_json(f"scan_{args.from_scan}.json")["files"]
         uris = sorted(u for u in scanned if any(u.startswith(s) for s in args.scope))
-    uris = [u for u in uris if "/sessions/" not in u]
+    uris = [u for u in uris if not u.startswith(SESSIONS_PREFIX)]
     print(f"{len(uris)} files, {len(values)} deleted refs eligible")
     if not args.execute:
         return 0
