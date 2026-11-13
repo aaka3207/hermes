@@ -36,12 +36,23 @@ class PrivacyAPI:
         return res.get("value") if isinstance(res, dict) else None
 
     def fields(self, target):
-        res = self.ov._req("GET", f"/api/v1/privacy-configs/session/{target}/fields")
+        """Field names of one target; [] once the target is gone (deleting its last field removes it)."""
+        try:
+            res = self.ov._req("GET", f"/api/v1/privacy-configs/session/{target}/fields")
+        except OVError as e:
+            if "-> 404" in str(e):
+                return []
+            raise
         items = res.get("fields", res) if isinstance(res, dict) else res
         return [i["field"] if isinstance(i, dict) else i for i in items]
 
     def delete_field(self, ref):
-        self.ov._req("DELETE", self._field_path(ref), {"field": ref[1]})
+        """Delete one field; a 404 means it is already gone."""
+        try:
+            self.ov._req("DELETE", self._field_path(ref), {"field": ref[1]})
+        except OVError as e:
+            if "-> 404" not in str(e):
+                raise
 
     def tags(self, uri):
         return list(self.ov._req("GET", "/api/v1/fs/attrs", {"uri": uri})["attrs"]["tags"])

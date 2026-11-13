@@ -209,3 +209,17 @@ def test_restore_scope_keeps_therapy_sessions_but_not_owner_sessions(tmp_path, c
     repair.main(["restore", "--vault", str(tmp_path), "--scope", "viking://resources",
                  "--scope", "viking://user"], api=FakeAPI())
     assert "1 files" in capsys.readouterr().out
+
+
+class Raising404OV:
+    def _req(self, method, path, params=None, body=None, raw=False):
+        from ovclient import OVError
+        raise OVError(f"{method} {path} -> 404: not found")
+
+
+def test_privacy_api_treats_missing_target_as_gone():
+    from privacy_api import PrivacyAPI
+    api = PrivacyAPI(ov=Raising404OV())
+    assert api.fields("20261028_122904_44747d") == []
+    assert api.field_value(P) is None
+    api.delete_field(P)  # already gone: must not raise
