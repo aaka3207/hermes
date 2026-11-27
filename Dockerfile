@@ -15,6 +15,22 @@ RUN npm install -g --prefix /usr/local @anthropic-ai/claude-code ntn @upstash/cl
     node /usr/local/lib/node_modules/@anthropic-ai/claude-code/install.cjs && \
     uv pip install --python /opt/hermes/.venv/bin/python --no-cache faster-whisper==1.2.1
 
+# pnpm: upstream leaves it out of the runtime image (only its build stages use
+# it), yet PM's drift check counts it as required on linux-x64. Every `hermes`
+# command then warns "install out of sync (pnpm: not installed or outdated)",
+# and `hermes pm install --extra ...` refuses before the venv sync. Upstream
+# #156311 (open), #152519; still present in 0.23.4. Install it into the sealed
+# store at the lockfile's pin. PM routes writes to $HERMES_HOME/tools (the
+# volume) while manifest.json marks the tree sealed, so set the manifest aside
+# for this one step. ~61 MB. Remove once upstream fixes the check.
+RUN set -eu; cd /opt/hermes; \
+    mv manifest.json manifest.json.pm-build; \
+    HERMES_RUNTIME_DIR=/opt/hermes/tools HERMES_HOME=/tmp/pm-build \
+        python3 -c 'from pm import ensure; ensure("pnpm", explicit=True)'; \
+    mv manifest.json.pm-build manifest.json; \
+    chmod 0644 tools/facts.json; rm -rf /tmp/pm-build; \
+    test -x tools/pnpm-*/pnpm
+
 # rtk compresses terminal-tool output before Hermes reads it. The binary lives in
 # the image; the rtk-rewrite plugin and its plugins.enabled entry live on the data
 # volume (`rtk init --agent hermes`, run once as the hermes user). Without the
