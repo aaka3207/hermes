@@ -96,6 +96,11 @@ services:
     environment:
       - HERMES_API_URL=http://hermes:8642
       - HERMES_API_KEY=${API_SERVER_KEY}
+      # How long the bridge waits on the gateway (default 300). Browser research
+      # turns run 10+ minutes; at 300 the bridge drops the answer while Hermes
+      # keeps working. Sync calls still hit the MCP client's own ~2 min limit,
+      # so long work must use async_mode.
+      - HERMES_REQUEST_TIMEOUT_SECONDS=1800
       # The only credential in use. Anyone holding it can drive Hermes, terminal
       # included. Set it in Coolify as runtime-only.
       - MCP_BEARER_TOKEN=${MCP_BEARER_TOKEN}
