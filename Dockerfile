@@ -1,6 +1,6 @@
 # Pinned to a release tag so a rebuild cannot change the version without a
 # commit (`stable` moved to 1.0.0 on 2026-12-08). Bump deliberately.
-FROM nousresearch/hermes-agent:v1.0.0
+FROM nousresearch/hermes-agent:v1.0.6
 
 USER root
 
