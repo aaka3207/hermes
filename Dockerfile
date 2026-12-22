@@ -1,6 +1,6 @@
 # Pinned to a release tag so a rebuild cannot change the version without a
 # commit (`stable` moved to 1.0.0 on 2026-12-08). Bump deliberately.
-FROM nousresearch/hermes-agent:v1.0.6
+FROM nousresearch/hermes-agent:v1.0.8
 
 USER root
 
@@ -9,8 +9,9 @@ USER root
 # (installing there trips `hermes pm doctor`, and its bin/ is off PATH), so global
 # CLIs go to /usr/local. npm 12 runs no install scripts by default, which leaves
 # claude-code's stub claude.exe in place, so its postinstall is run explicitly.
+# claude-code is pinned: DirectSDK 0.5.7 needs >=2.1.354 for the 5.6 models.
 COPY --from=ghcr.io/astral-sh/uv:0.12.3 /uv /usr/local/bin/uv
-RUN npm install -g --prefix /usr/local @anthropic-ai/claude-code ntn @upstash/cli vercel @posthog/cli supabase && \
+RUN npm install -g --prefix /usr/local @anthropic-ai/claude-code@2.1.355 ntn @upstash/cli vercel @posthog/cli supabase && \
     npm cache clean --force && \
     node /usr/local/lib/node_modules/@anthropic-ai/claude-code/install.cjs && \
     uv pip install --python /opt/hermes/.venv/bin/python --no-cache faster-whisper==1.2.1
