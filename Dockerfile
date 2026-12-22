@@ -8,13 +8,20 @@ USER root
 # ship our own. npm's default global prefix is PM's hash-verified node dir
 # (installing there trips `hermes pm doctor`, and its bin/ is off PATH), so global
 # CLIs go to /usr/local. npm 12 runs no install scripts by default, which leaves
-# claude-code's stub claude.exe in place, so its postinstall is run explicitly.
+# claude-code's stub claude.exe in place and posthog-cli without its binary (it
+# then tries to download into this root-owned dir), so both are run explicitly.
 # claude-code is pinned: DirectSDK 0.5.7 needs >=2.1.354 for the 5.6 models.
 COPY --from=ghcr.io/astral-sh/uv:0.12.3 /uv /usr/local/bin/uv
 RUN npm install -g --prefix /usr/local @anthropic-ai/claude-code@2.1.355 ntn @upstash/cli vercel @posthog/cli supabase && \
     npm cache clean --force && \
     node /usr/local/lib/node_modules/@anthropic-ai/claude-code/install.cjs && \
+    (cd /usr/local/lib/node_modules/@posthog/cli && node ./install.js) && \
     uv pip install --python /opt/hermes/.venv/bin/python --no-cache faster-whisper==1.2.1
+
+# Since v1.0.8 the base venv carries the Python `vercel` package, whose wrapper is
+# ahead of /usr/local/bin on PATH and re-downloads the CLI through npx. Point the
+# name at the CLI installed above; `python -m vercel` is untouched.
+RUN ln -sf /usr/local/bin/vercel /opt/hermes/.venv/bin/vercel
 
 # pnpm: upstream leaves it out of the runtime image (only its build stages use
 # it), yet PM's drift check counts it as required on linux-x64. Every `hermes`
@@ -46,3 +53,8 @@ RUN tar -xzf /tmp/rtk.tar.gz -C /usr/local/bin rtk && rm /tmp/rtk.tar.gz && rtk 
 # 2026-11-03). Fails the build if it can't hold; no-ops once fixed.
 COPY docker/photon-mirror-patch.py /opt/hermes/docker/
 RUN /opt/hermes/.venv/bin/python /opt/hermes/docker/photon-mirror-patch.py
+
+# Last step on purpose: a broken image fails here, and Coolify keeps the running
+# container. /tmp is left clean and nothing is written to the data volume.
+COPY docker/smoke-test.sh /opt/hermes/docker/
+RUN setpriv --reuid=hermes --regid=hermes --init-groups /opt/hermes/docker/smoke-test.sh
